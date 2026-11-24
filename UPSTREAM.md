@@ -1,9 +1,9 @@
-# Sandymount TediCross fork
+﻿# Sandymount TediCross fork
 
 This repository is a fork of [TediCross/TediCross](https://github.com/TediCross/TediCross)
 with Sandymount-specific bridge changes.
 
-- Base upstream commit: `55a1b57` (`dev`)
+- Base upstream commit: `45086f5` (`dev`)
 - Working branch: `dev-sandy`
 
 ## Local changes
@@ -17,6 +17,14 @@ with Sandymount-specific bridge changes.
 - `t.me` avatar fallback when the Bot API does not return a profile photo.
 
 ## Updating from upstream
+
+If the `upstream` remote is not configured yet:
+
+```bash
+git remote add upstream https://github.com/TediCross/TediCross.git
+```
+
+Then merge upstream changes:
 
 ```bash
 git fetch upstream
