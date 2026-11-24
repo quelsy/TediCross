@@ -14,6 +14,7 @@ import os from "os";
 // Telegram stuff
 import { Telegraf } from "telegraf";
 import { setup as telegramSetup, TediTelegraf } from "./telegram2discord/setup";
+import { telegramAgent } from "./telegramAgent";
 
 // Discord stuff
 import { Client as DiscordClient, GatewayIntentBits, ActivityType } from "discord.js";
@@ -52,7 +53,7 @@ const settings = Settings.fromObj(rawSettingsObj);
 settings.setConfigPath(settingsPath);
 
 // Initialize logger
-const logger = new Logger(settings.debug);
+const logger = new Logger(settings.debug, process.env.TEDICROSS_LOG_WEBHOOK_URL);
 
 // Write the settings back to the settings file if they have been modified
 const newRawSettingsObj = settings.toObj();
@@ -88,7 +89,7 @@ if (R.not(R.equals(rawSettingsObj, newRawSettingsObj))) {
 }
 
 // Create a Telegram bot
-const tgBot = new Telegraf(settings.telegram.token);
+const tgBot = new Telegraf(settings.telegram.token, { telegram: { agent: telegramAgent } });
 
 // Create a Discord bot
 const dcBot = new DiscordClient({

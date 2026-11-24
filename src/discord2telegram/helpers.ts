@@ -111,3 +111,14 @@ export function getDiscordDisplayName(member: any, author: any, useNickname: boo
 	if (useNickname && member?.displayName) return member.displayName;
 	return author?.globalName || author?.username || member?.displayName || "Unknown user";
 }
+
+export async function resolveDiscordDisplayName(message: any, useNickname: boolean) {
+	let member = message.member;
+	if (useNickname && !member?.displayName && message.guild) {
+		member = message.guild.members.cache.get(message.author.id);
+		if (!member) {
+			member = await message.guild.members.fetch(message.author.id).catch(() => null);
+		}
+	}
+	return getDiscordDisplayName(member, message.author, useNickname);
+}

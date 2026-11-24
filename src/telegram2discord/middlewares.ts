@@ -663,20 +663,21 @@ async function addPreparedObj(ctx: TediCrossContext, next: () => void) {
 			if (typeof messageReference !== "undefined") {
 				const referenceId = messageReference?.message_id;
 				if (typeof referenceId !== "undefined") {
+					const referenceIdString = referenceId.toString();
 					//console.log("==== telegram2discord reply ====");
 					//console.log("referenceId: " + referenceId);
 					//console.log("bridge.name: " + bridge.name);
 					[replyId] = await ctx.TediCross.messageMap.getCorrespondingReverse(
 						MessageMap.DISCORD_TO_TELEGRAM,
 						bridge,
-						referenceId as string
+						referenceIdString
 					);
 					//console.log("d2t replyId: " + replyId);
 					if (!replyId || replyId === "0") {
 						[replyId] = await ctx.TediCross.messageMap.getCorresponding(
 							MessageMap.TELEGRAM_TO_DISCORD,
 							bridge,
-							referenceId as string
+							referenceIdString
 						);
 						//console.log("t2d replyId: " + replyId);
 					}
@@ -687,7 +688,9 @@ async function addPreparedObj(ctx: TediCrossContext, next: () => void) {
 
 			if (replyId && replyId !== "0") {
 				messageToReply = await channel.messages.fetch(replyId).catch((err: Error) => {
-					`Could not find Message ${replyId} in Discord Channel ${channel.id} on bridge ${bridge.name}: ${err.message}`;
+					ctx.TediCross.logger.warn(
+						`Could not find Message ${replyId} in Discord Channel ${channel.id} on bridge ${bridge.name}: ${err.message}`
+					);
 				});
 			}
 

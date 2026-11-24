@@ -8,6 +8,7 @@ interface Settings {
 	enableCustomStatus: boolean;
 	customStatusMessage: string;
 	useEmbeds: string;
+	tempEmojiAvatars?: boolean;
 }
 
 /*****************************
@@ -29,6 +30,7 @@ export class DiscordSettings {
 	enableCustomStatus: boolean;
 	customStatusMessage: string;
 	useEmbeds: string;
+	tempEmojiAvatars?: boolean;
 
 	/**
 	 * Creates a new DiscordSettings object
@@ -67,6 +69,9 @@ export class DiscordSettings {
 
 		/** Whether to use embeds */
 		this.useEmbeds = settings.useEmbeds;
+
+		/** Whether to show a temporary avatar emoji + display name on relayed messages */
+		this.tempEmojiAvatars = settings.tempEmojiAvatars;
 	}
 
 	/** The bot token to use */
@@ -136,6 +141,13 @@ export class DiscordSettings {
 		if (typeof settings.useEmbeds !== "string") {
 			throw new Error("`settings.useEmbeds` must be a string");
 		}
+
+		if (
+			settings.tempEmojiAvatars !== undefined &&
+			Boolean(settings.tempEmojiAvatars) !== settings.tempEmojiAvatars
+		) {
+			throw new Error("`settings.tempEmojiAvatars` must be a boolean");
+		}
 	}
 
 	/** Constant telling the Discord token should be gotten from the environment */
@@ -153,7 +165,8 @@ export class DiscordSettings {
 			enableCustomStatus: false,
 			customStatusMessage: "TediCross",
 			disableWebPreviewOnTelegram: false,
-			useEmbeds: "auto"
+			useEmbeds: "auto",
+			tempEmojiAvatars: false
 		};
 	}
 }

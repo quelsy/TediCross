@@ -8,46 +8,137 @@ import {
 	TextDisplayBuilder,
 	ThumbnailBuilder
 } from "discord.js";
+import { telegramFetch } from "../telegramAgent";
 
 const avatarCache = new Map<string, { avatar: Buffer | null; expiresAt: number }>();
 const avatarFilename = "telegram-sender-avatar.jpg";
 const avatarCacheTtlMs = 30 * 60 * 1000;
+const avatarWarnings = new Set<string>();
 
-async function getSenderAvatar(ctx: any, message: any): Promise<Buffer | undefined> {
+function warnAvatar(ctx: any, key: string, message: string) {
+	if (avatarWarnings.has(key)) return;
+	avatarWarnings.add(key);
+	ctx.TediCross.logger?.warn?.(`[avatar] ${message}`);
+}
+
+function cacheAvatar(cacheKey: string, avatar: Buffer | null) {
+	avatarCache.set(cacheKey, { avatar, expiresAt: Date.now() + avatarCacheTtlMs });
+	if (avatarCache.size > 256) avatarCache.delete(avatarCache.keys().next().value!);
+}
+
+async function fetchPublicAvatar(
+	ctx: any,
+	cacheKey: string,
+	username: string | undefined
+): Promise<{ avatar?: Buffer; definitive: boolean }> {
+	if (!username) return { definitive: true };
+
+	let pageResponse: any;
+	try {
+		pageResponse = await telegramFetch(`https://t.me/${encodeURIComponent(username)}`, {
+			signal: AbortSignal.timeout(20000)
+		});
+	} catch (err: any) {
+		warnAvatar(ctx, cacheKey, `could not load t.me profile for @${username}: ${err?.message ?? err}`);
+		return { definitive: false };
+	}
+
+	if (!pageResponse.ok) {
+		return { definitive: pageResponse.status === 404 };
+	}
+
+	const html = await pageResponse.text();
+	const match =
+		html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i) ??
+		html.match(/<meta[^>]+content="([^"]+)"[^>]+property="og:image"/i);
+	const imageUrl = match?.[1]?.replace(/&amp;/g, "&");
+	if (!imageUrl || /telegram\.org\/img\//i.test(imageUrl)) {
+		return { definitive: true };
+	}
+
+	try {
+		const imageResponse = await telegramFetch(imageUrl, { signal: AbortSignal.timeout(20000) });
+		if (!imageResponse.ok) return { definitive: false };
+		const bytes = Buffer.from(await imageResponse.arrayBuffer());
+		if (bytes.length === 0 || bytes.length > 1_000_000) return { definitive: true };
+		return { avatar: bytes, definitive: true };
+	} catch (err: any) {
+		warnAvatar(ctx, cacheKey, `could not download t.me avatar for @${username}: ${err?.message ?? err}`);
+		return { definitive: false };
+	}
+}
+
+export async function getSenderAvatar(ctx: any, message: any): Promise<Buffer | undefined> {
 	const userId = message.from?.id;
 	const senderChatId = message.sender_chat?.id;
+	const username = message.from?.username ?? message.sender_chat?.username;
 	const cacheKey = senderChatId ? `chat:${senderChatId}` : userId ? `user:${userId}` : undefined;
 	if (!cacheKey) return undefined;
 
 	const cached = avatarCache.get(cacheKey);
 	if (cached && cached.expiresAt > Date.now()) return cached.avatar ?? undefined;
 	avatarCache.delete(cacheKey);
+
 	let avatar: Buffer | undefined;
+	let fileId: string | undefined;
+	let definitiveNoPhoto = false;
+	let transientError = false;
+
 	try {
-		let fileId: string | undefined;
 		if (senderChatId) {
 			const chat = await ctx.telegram.getChat(senderChatId);
 			fileId = chat.photo?.big_file_id;
 		} else if (userId) {
 			const profile = await ctx.telegram.getUserProfilePhotos(userId, 0, 1);
 			fileId = profile.photos[0]?.at(-1)?.file_id;
+			if (!fileId) definitiveNoPhoto = true;
 		}
+	} catch (err: any) {
+		const errorText = String(err?.message ?? err);
+		if (/user not found|chat not found/i.test(errorText)) {
+			definitiveNoPhoto = true;
+		} else {
+			transientError = true;
+			warnAvatar(ctx, cacheKey, `could not load profile photo for ${cacheKey}: ${errorText}`);
+		}
+	}
 
-		if (fileId) {
+	if (fileId) {
+		try {
 			const fileUrl = await ctx.telegram.getFileLink(fileId);
-			const response = await fetch(fileUrl);
+			const response = await telegramFetch(fileUrl, { signal: AbortSignal.timeout(20000) });
 			if (response.ok) {
 				const bytes = Buffer.from(await response.arrayBuffer());
-				if (bytes.length <= 1_000_000) avatar = bytes;
+				if (bytes.length > 0 && bytes.length <= 1_000_000) avatar = bytes;
 			}
+			if (!avatar) transientError = true;
+		} catch (err: any) {
+			transientError = true;
+			warnAvatar(ctx, cacheKey, `could not download avatar for ${cacheKey}: ${err?.message ?? err}`);
 		}
-	} catch {
-		// A missing or inaccessible profile photo must not stop message delivery.
 	}
-	avatarCache.set(cacheKey, { avatar: avatar ?? null, expiresAt: Date.now() + avatarCacheTtlMs });
-	if (avatarCache.size > 256) avatarCache.delete(avatarCache.keys().next().value!);
 
-	return avatar ?? undefined;
+	if (!avatar) {
+		const publicAvatar = await fetchPublicAvatar(ctx, cacheKey, username);
+		if (publicAvatar.avatar) {
+			avatar = publicAvatar.avatar;
+		} else if (publicAvatar.definitive) {
+			definitiveNoPhoto = true;
+		} else {
+			transientError = true;
+		}
+	}
+
+	if (avatar) {
+		cacheAvatar(cacheKey, avatar);
+		return avatar;
+	}
+
+	if (definitiveNoPhoto && !transientError) {
+		cacheAvatar(cacheKey, null);
+	}
+
+	return undefined;
 }
 
 function chunkText(text: string, maxLength: number): string[] {

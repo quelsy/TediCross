@@ -50,6 +50,10 @@ discord:
   # Embed behavior for Discord messages. Bridge-level discord.useEmbeds controls relaying.
   # Accepted values are "always", "never", or "auto".
   useEmbeds: "auto"
+  # Show the Telegram sender's avatar as a temporary Discord server emoji on the
+  # first line of each relayed message, followed by their display name.
+  # The emoji is deleted right after the message is sent.
+  tempEmojiAvatars: false
 
 # Defaults for MessageMap entries that connect messages across platforms.
 # Entries expire after this amount of time unless persistentMessageMap is enabled.

@@ -5,9 +5,11 @@ import { fetchDiscordChannel } from "../fetchDiscordChannel";
 import { Context } from "telegraf";
 import { deleteMessage, ignoreAlreadyDeletedError } from "./helpers";
 import { createFromObjFromUser } from "./From";
-import { createComponentsV2Message } from "./componentsV2";
+import { createComponentsV2Message, getSenderAvatar } from "./componentsV2";
+import { getTempAvatarEmoji } from "./tempEmoji";
 import { MessageEditOptions, EmbedBuilder, MessageFlags, AttachmentBuilder } from "discord.js";
 import { Message, User } from "telegraf/types";
+import { telegramFetch } from "../telegramAgent";
 
 interface DiscordMessage {
 	embeds?: any[];
@@ -24,6 +26,46 @@ function isPayloadTooLarge(error: any): boolean {
 		error?.status === 413 ||
 		/request entity too large|payload too large/i.test(String(error?.message ?? error))
 	);
+}
+
+function makeTempEmojiHeader(prepared: any, emoji: string | undefined, keepReplyContext: boolean): string {
+	const senderName = prepared.senderName || "Telegram";
+	const firstLine = emoji ? `${emoji} **${senderName}**` : `**${senderName}**`;
+	const header: string = prepared.header ?? "";
+	const forwardedBy = header.match(/^\*\*(.+?)\*\* \(forwarded by \*\*.+?\*\*\)$/);
+	if (forwardedBy) {
+		return `${firstLine} (forwarded from **${forwardedBy[1]}**)`;
+	}
+	if (header.startsWith("(forward from ")) {
+		return `${firstLine} ${header}`;
+	}
+	const replyContext = header.match(/\(in reply to \*\*.+?\*\*\)/);
+	if (replyContext && keepReplyContext) {
+		return `${firstLine} ${replyContext[0]}`;
+	}
+	// Mapped replies use Discord's native reply UI, so their header is not repeated.
+	return firstLine;
+}
+
+async function makeDisplayHeader(
+	ctx: any,
+	prepared: any,
+	guild: any
+): Promise<{ header: string; tempEmojiEnabled: boolean; dispose?: () => Promise<void> }> {
+	const tempEmojiEnabled = ctx.TediCross.settings.discord.tempEmojiAvatars === true;
+	if (!tempEmojiEnabled) {
+		return { header: prepared.header, tempEmojiEnabled };
+	}
+	const avatar = await getSenderAvatar(ctx, ctx.tediCross.message);
+	const emojiUse = await getTempAvatarEmoji(guild, avatar, ctx.TediCross.logger);
+	const hasNativeReply = Boolean(
+		prepared.replyId && prepared.replyId !== "0" && prepared.messageToReply !== undefined
+	);
+	return {
+		header: makeTempEmojiHeader(prepared, emojiUse?.mention, !hasNativeReply),
+		tempEmojiEnabled,
+		dispose: emojiUse?.dispose
+	};
 }
 
 export interface TediCrossContext extends Context {
@@ -300,6 +342,7 @@ export const relayMessage = (ctx: TediCrossContext) => {
 	}
 
 	R.forEach(async (prepared: any) => {
+		let disposeTempEmoji: (() => Promise<void>) | undefined;
 		try {
 			// Wait for the Discord bot to become ready
 			await ctx.TediCross.dcBot.ready;
@@ -340,15 +383,23 @@ export const relayMessage = (ctx: TediCrossContext) => {
 				return sent;
 			};
 
-			const messageText = prepared.header + "\n" + prepared.text;
+			const {
+				header: displayHeader,
+				tempEmojiEnabled,
+				dispose
+			} = await makeDisplayHeader(ctx, prepared, (channel as any).guild);
+			disposeTempEmoji = dispose;
+			const messageText = [displayHeader, prepared.text].filter(Boolean).join("\n");
 			const sendObject: DiscordMessage = {};
 
 			// Telegram voice notes are Ogg Opus already. Decode only to build Discord's
 			// required sampled waveform, then send the original audio as a voice message.
 			if (prepared.voiceDuration !== undefined && prepared.file) {
-				let response: Response;
+				let response: any;
 				try {
-					response = await fetch(prepared.file.attachment);
+					response = await telegramFetch(prepared.file.attachment, {
+						signal: AbortSignal.timeout(30000)
+					});
 				} catch {
 					throw new Error("Could not download Telegram voice note");
 				}
@@ -383,7 +434,7 @@ export const relayMessage = (ctx: TediCrossContext) => {
 				// as a regular companion message, then attach the audio as a voice message.
 				if (messageText.trim()) {
 					const captionPayload =
-						prepared.bridge.telegram.messageStyle === "componentsV2"
+						!tempEmojiEnabled && prepared.bridge.telegram.messageStyle === "componentsV2"
 							? await createComponentsV2Message(ctx, prepared, false)
 							: messageText;
 					await sendToDiscord(captionPayload, false);
@@ -404,7 +455,7 @@ export const relayMessage = (ctx: TediCrossContext) => {
 				return;
 			}
 
-			if (prepared.bridge.telegram.messageStyle === "componentsV2") {
+			if (!tempEmojiEnabled && prepared.bridge.telegram.messageStyle === "componentsV2") {
 				const payload = await createComponentsV2Message(ctx, prepared);
 				await sendToDiscord(payload);
 				await saveMessageMappings(discordMessages.map(message => message.id));
@@ -421,8 +472,8 @@ export const relayMessage = (ctx: TediCrossContext) => {
 				const photoEmbeds: EmbedBuilder[] = [];
 				// build text embed
 				const embed = new EmbedBuilder().setDescription(text);
-				if (prepared.header) {
-					embed.setTitle(prepared.header);
+				if (displayHeader) {
+					embed.setTitle(tempEmojiEnabled ? null : displayHeader);
 				}
 				embeds.push(embed);
 				// process attached files
@@ -456,6 +507,9 @@ export const relayMessage = (ctx: TediCrossContext) => {
 				}
 
 				sendObject.embeds = embeds;
+				if (tempEmojiEnabled && displayHeader) {
+					sendObject.content = displayHeader;
+				}
 
 				try {
 					await sendToDiscord(sendObject);
@@ -500,6 +554,8 @@ export const relayMessage = (ctx: TediCrossContext) => {
 			ctx.TediCross.logger.error(
 				`Could not relay a message to Discord on bridge ${prepared.bridge.name}: ${err}`
 			);
+		} finally {
+			await disposeTempEmoji?.();
 		}
 	})(ctx.tediCross.prepared);
 };
@@ -581,11 +637,16 @@ export const handleEdits = createMessageHandler(async (ctx: TediCrossContext, br
 				Boolean(message?.flags.has(MessageFlags.IsVoiceMessage))
 			);
 			const prepared = ctx.tediCross.prepared[0];
-			const messageText = [prepared.header, prepared.text].filter(Boolean).join("\n");
+			const {
+				header: displayHeader,
+				tempEmojiEnabled,
+				dispose: disposeTempEmoji
+			} = await makeDisplayHeader(ctx, prepared, dcMessage.guild ?? (channel as any).guild);
+			const messageText = [displayHeader, prepared.text].filter(Boolean).join("\n");
 			const remainingChunks: string[] = [];
 			let sendObject: DiscordMessage;
 
-			if (bridge.telegram.messageStyle === "componentsV2") {
+			if (!tempEmojiEnabled && bridge.telegram.messageStyle === "componentsV2") {
 				const componentsPayload = await createComponentsV2Message(ctx, prepared, false);
 				const keptAttachments = Array.from(dcMessage.attachments.values())
 					.filter(attachment => attachment.name !== "telegram-sender-avatar.jpg")
@@ -599,8 +660,8 @@ export const handleEdits = createMessageHandler(async (ctx: TediCrossContext, br
 				if (embeds.length === 0) embeds.push(new EmbedBuilder());
 				embeds[0]
 					.setDescription(description.slice(0, 4096))
-					.setTitle(prepared.header ? prepared.header.slice(0, 256) : null);
-				sendObject = { content: "", embeds };
+					.setTitle(tempEmojiEnabled ? null : displayHeader ? displayHeader.slice(0, 256) : null);
+				sendObject = { content: tempEmojiEnabled ? displayHeader : "", embeds };
 				if (description.length > 4096) remainingChunks.push(...R.splitEvery(2000, description.slice(4096)));
 			} else {
 				const chunks = R.splitEvery(2000, messageText);
@@ -608,11 +669,15 @@ export const handleEdits = createMessageHandler(async (ctx: TediCrossContext, br
 				remainingChunks.push(...chunks);
 			}
 
-			await dcMessage.edit(sendObject as MessageEditOptions);
 			const updatedIds = [dcMessage.id, ...relatedVoiceMessages.map(message => message.id)];
-			for (const chunk of remainingChunks) {
-				const sent = await channel.send(chunk);
-				updatedIds.push(sent.id);
+			try {
+				await dcMessage.edit(sendObject as MessageEditOptions);
+				for (const chunk of remainingChunks) {
+					const sent = await channel.send(chunk);
+					updatedIds.push(sent.id);
+				}
+			} finally {
+				await disposeTempEmoji?.();
 			}
 			await Promise.all(
 				dcMessages

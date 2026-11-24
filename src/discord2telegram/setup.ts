@@ -16,7 +16,7 @@ import { Input, Telegraf } from "telegraf";
 import {
 	escapeHTMLSpecialChars,
 	extractComponentContent,
-	getDiscordDisplayName,
+	resolveDiscordDisplayName,
 	ignoreAlreadyDeletedError,
 	telegramReplyOptions
 } from "./helpers";
@@ -269,7 +269,7 @@ export function setup(
 		}
 
 		// Get info about the sender
-		const name = getDiscordDisplayName(message.member, message.author, useNickname);
+		const name = await resolveDiscordDisplayName(message, useNickname);
 		const senderName = escapeHTMLSpecialChars(name + (settings.telegram.colonAfterSenderName ? ":" : ""));
 
 		// Check if the message is from the correct chat
@@ -928,7 +928,7 @@ export function setup(
 
 				// Get info about the sender
 				const senderName = escapeHTMLSpecialChars(
-					getDiscordDisplayName(newMessage.member, newMessage.author, useNickname) +
+					(await resolveDiscordDisplayName(newMessage, useNickname)) +
 						(settings.telegram.colonAfterSenderName ? ":" : "")
 				);
 

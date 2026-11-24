@@ -24,6 +24,7 @@
 	},
 	"dependencies": {
 		"discord.js": "14.28.1",
+		"https-proxy-agent": "^7.0.6",
 		"js-yaml": "5.6.0",
 		"mime": "4.1.2",
 		"moment": "2.31.0",
@@ -35,6 +36,7 @@
 		"sqlite3": "6.0.1",
 		"telegraf": "4.16.3",
 		"underscore": "1.13.8",
+		"undici": "^6.29.1",
 		"yargs": "18.2.1"
 	},
 	"devDependencies": {
@@ -57,7 +59,7 @@
 		"ts-node": "10.9.2",
 		"typescript": "6.0.3"
 	},
-	"allowScripts" : {
+	"allowScripts": {
 		"sqlite3": true
 	}
 }

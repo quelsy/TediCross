@@ -51,6 +51,22 @@ function clearOldMessages(tgBot: Telegraf, offset = -1): Promise<void> {
 		.then(() => undefined);
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+		promise.then(
+			value => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			error => {
+				clearTimeout(timer);
+				reject(error);
+			}
+		);
+	});
+}
+
 /**********************
  * The setup function *
  **********************/
@@ -81,13 +97,15 @@ export function setup(
 	settings: Settings
 ) {
 	//@ts-ignore
-	tgBot.ready = Promise.all([
-		// Get info about the bot
-		tgBot.telegram.getMe(),
-		// Clear old messages, if wanted. XXX Sleep 1 sec if not wanted. See issue #156
-		settings.telegram.skipOldMessages ? clearOldMessages(tgBot) : sleep(1000)
-	])
-		.then(([me]) => {
+	tgBot.ready = withTimeout(tgBot.telegram.getMe(), 20000, "Telegram getMe")
+		.then(me =>
+			withTimeout(
+				settings.telegram.skipOldMessages ? clearOldMessages(tgBot) : sleep(1000),
+				60000,
+				"Telegram clearOldMessages"
+			).then(() => me)
+		)
+		.then(me => {
 			// Log the bot's info
 			logger.info(`Telegram: ${me.username} (${me.id})`);
 
@@ -216,5 +234,9 @@ export function setup(
 		})
 		// Start getting updates
 		//@ts-ignore TODO: startPooling is a private method. Maybe use .launch() instead
-		.then(() => tgBot.startPolling());
+		.then(() => tgBot.startPolling())
+		.catch((err: any) => {
+			logger.error(`Telegram startup failed: ${err?.message ?? err}`);
+			process.exit(1);
+		});
 }
